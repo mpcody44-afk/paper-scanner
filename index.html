@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Paper Scanner</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 -apple-system, system-ui, sans-serif; background: #16181d; color: #e8eaed; height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 14px; background: #1f2229; border-bottom: 1px solid #333842; }
+  header label { color: #9aa1ad; font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
+  input, select, button, textarea { font: inherit; color: inherit; background: #2a2e37; border: 1px solid #3d4350; border-radius: 6px; padding: 6px 9px; }
+  button { cursor: pointer; }
+  button:hover { background: #343945; }
+  button.primary { background: #2f6fed; border-color: #2f6fed; }
+  button.warn { border-color: #e0a030; color: #f3c166; }
+  #assignment { width: 230px; }
+  main { flex: 1; display: flex; min-height: 0; }
+  #left { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #stage { flex: 1; position: relative; background: #000; min-height: 0; }
+  #video, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #video { object-fit: contain; }
+  #overlay polygon.page { fill: rgba(47,111,237,.12); stroke: #4d8dff; stroke-width: 3; vector-effect: non-scaling-stroke; }
+  #overlay polygon.box { fill: rgba(0,0,0,.75); stroke: #f3c166; stroke-width: 2; vector-effect: non-scaling-stroke; }
+  #overlay circle { fill: #4d8dff; stroke: #fff; stroke-width: 2; vector-effect: non-scaling-stroke; cursor: grab; }
+  #flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity .25s; }
+  #bar { padding: 10px 14px; background: #1f2229; border-top: 1px solid #333842; display: flex; gap: 10px; align-items: center; }
+  #msg { flex: 1; font-size: 17px; font-weight: 600; }
+  #msg small { font-weight: 400; color: #9aa1ad; font-size: 13px; margin-left: 8px; }
+  #thumbs { display: flex; gap: 6px; }
+  #thumbs canvas { height: 54px; border: 1px solid #3d4350; border-radius: 3px; }
+  aside { width: 290px; display: flex; flex-direction: column; background: #1b1e24; border-left: 1px solid #333842; }
+  #search { margin: 10px; font-size: 16px; }
+  #progress { padding: 0 12px 8px; color: #9aa1ad; font-size: 12px; }
+  #roster { flex: 1; overflow: auto; margin: 0; padding: 0; list-style: none; }
+  #roster li { padding: 6px 12px; cursor: pointer; display: flex; justify-content: space-between; }
+  #roster li.sel { background: #2f6fed; }
+  #roster li.done { color: #7fd491; }
+  #roster li.sel.done { color: #fff; }
+  #roster li.active { background: #8a5a00; }
+  dialog { background: #1f2229; color: inherit; border: 1px solid #3d4350; border-radius: 10px; padding: 18px; max-width: 640px; }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog h3 { margin: 0 0 10px; }
+  dialog textarea { width: 100%; height: 160px; }
+  dialog .row { display: flex; gap: 8px; margin: 8px 0; align-items: center; flex-wrap: wrap; }
+  #boxCanvas { max-width: 100%; max-height: 65vh; cursor: crosshair; border: 1px solid #3d4350; touch-action: none; }
+  .muted { color: #9aa1ad; font-size: 12px; }
+  #toast { position: fixed; bottom: 80px; left: 50%; transform: translateX(-50%); background: #2a2e37; border: 1px solid #3d4350; padding: 10px 16px; border-radius: 8px; opacity: 0; transition: opacity .3s; pointer-events: none; }
+</style>
+</head>
+<body>
+<header>
+  <label>Class <select id="cls"></select></label>
+  <label>&nbsp;<button id="rosterBtn">Rosters…</button></label>
+  <label>Assignment <input id="assignment" placeholder="e.g. Reconstruction DBQ"></label>
+  <label>Save into <button id="folderBtn">Choose Drive folder…</button></label>
+  <label>Camera <select id="cam"></select></label>
+  <label>&nbsp;<button id="rotBtn" title="Rotate the saved page a quarter turn">Rotate ⟳</button></label>
+  <label>&nbsp;<button id="edgeBtn"></button></label>
+  <label>Anonymous copy <select id="redact"><option value="1">On</option><option value="0">Off</option></select></label>
+  <label>&nbsp;<button id="boxBtn">Set name box…</button></label>
+  <label>&nbsp;<button id="helpBtn">Help</button></label>
+</header>
+<main>
+  <div id="left">
+    <div id="stage">
+      <video id="video" autoplay playsinline muted></video>
+      <svg id="overlay" preserveAspectRatio="xMidYMid meet">
+        <polygon class="page" id="pagePoly"/>
+        <polygon class="box" id="boxPoly"/>
+        <circle r="9" data-i="0"/><circle r="9" data-i="1"/><circle r="9" data-i="2"/><circle r="9" data-i="3"/>
+      </svg>
+      <div id="flash"></div>
+    </div>
+    <div id="bar">
+      <div id="msg"></div>
+      <div id="thumbs"></div>
+      <button id="capBtn" class="primary">Capture page (Space)</button>
+      <button id="doneBtn">Save student (Enter)</button>
+      <button id="undoBtn">Undo page (⌫)</button>
+      <button id="cancelBtn">Cancel (Esc)</button>
+    </div>
+  </div>
+  <aside>
+    <input id="search" placeholder="Type a student's name…" autocomplete="off">
+    <div id="progress"></div>
+    <ul id="roster"></ul>
+  </aside>
+</main>
+
+<dialog id="rosterDlg">
+  <h3>Class rosters</h3>
+  <div class="row"><b>Import a spreadsheet:</b> <input type="file" id="csvFile" accept=".csv"> <a id="tmplLink" download="roster-template.csv" style="color:#7fb0ff">Download a template</a></div>
+  <div class="muted">A CSV file with a column named <b>Student</b> (or Name) and, if you have several classes, a column named <b>Class</b>. In Google Sheets: File → Download → Comma Separated Values. Any other columns are ignored.</div>
+  <hr style="border-color:#333842">
+  <div class="row"><b>Or paste a list:</b> <input id="newCls" placeholder="Class name, e.g. Period 3"></div>
+  <textarea id="names" placeholder="One student per line"></textarea>
+  <div class="row"><button id="saveCls" class="primary">Save class</button></div>
+  <div id="clsList"></div>
+  <div class="row" style="justify-content:flex-end"><button id="closeRoster">Done</button></div>
+</dialog>
+
+<dialog id="boxDlg">
+  <h3>Drag a box over where students write their name</h3>
+  <div class="muted">Put a sample paper under the camera first. The box is blacked out on page 1 of the anonymous copy only.</div>
+  <div class="row"><canvas id="boxCanvas"></canvas></div>
+  <div class="row" style="justify-content:flex-end">
+    <button id="boxRetake">Retake</button><button id="boxClear">Remove box</button><button id="boxCancel">Cancel</button><button id="boxSave" class="primary">Save box</button>
+  </div>
+</dialog>
+<dialog id="helpDlg">
+  <h3>How to use the Paper Scanner</h3>
+  <p><b>First time</b> (use Google Chrome on a computer with Google Drive for Desktop)</p>
+  <ol>
+    <li>Allow the camera, then pick your document camera in the <b>Camera</b> menu.</li>
+    <li>Click <b>Choose Drive folder…</b> and pick a folder inside your Google Drive.</li>
+    <li>Click <b>Rosters…</b> and add your classes: paste names one per line, or import a spreadsheet using the template.</li>
+    <li>Type the assignment name. Put a sample paper down, click <b>Set name box…</b>, and drag over where students write their name.</li>
+  </ol>
+  <p><b>Scanning</b></p>
+  <ol>
+    <li>Type a few letters of the student's name and press <b>Enter</b>.</li>
+    <li>Press <b>Space</b> for each page. <b>Backspace</b> undoes a page, <b>Esc</b> cancels.</li>
+    <li>Press <b>Enter</b> to save, then go to the next student.</li>
+  </ol>
+  <p><b>What gets saved in your Drive folder</b></p>
+  <ul>
+    <li><i>Class / Student / date Assignment.pdf</i>: the copy with the name.</li>
+    <li><i>Anonymous / Class - Assignment / Sample 001.pdf</i>: the name box blacked out on page 1.</li>
+    <li><i>Answer Keys / Class - Assignment.csv</i>: which sample is which student. Keep it private.</li>
+  </ul>
+  <p class="muted">Tips: put a dark mat under the paper and keep the whole sheet in view. Made a mistake? Scan the student again, or click Delete next to their name. Rosters, settings and scans stay on this computer and in your own Drive; nothing is uploaded anywhere else.</p>
+  <div class="row" style="justify-content:flex-end"><button id="helpClose" class="primary">Got it</button></div>
+</dialog>
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const TEST = new URLSearchParams(location.search).has('test');
+const S = Object.assign({ classes: {}, cls: '', assignment: '', rot: 0, box: null, redact: true, deviceId: '', locked: null },
+  JSON.parse(localStorage.getItem('paper-scanner') || '{}'));
+const save = () => localStorage.setItem('paper-scanner', JSON.stringify(S));
+
+const video = $('video'), overlay = $('overlay'), search = $('search');
+let root = null, rootReady = false;
+let quad = null, found = false;
+let active = null, pages = [], busy = false;
+let done = new Set(), filtered = [], sel = 0;
+
+/* ---------- small helpers ---------- */
+function toast(t) { const e = $('toast'); e.textContent = t; e.style.opacity = 1; clearTimeout(toast.t); toast.t = setTimeout(() => e.style.opacity = 0, 2600); }
+const clean = s => s.replace(/[\/\\:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim().replace(/\.+$/, '') || 'untitled';
+function today() { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; }
+function idb(mode, fn) {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('paper-scanner', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onerror = () => rej(r.error);
+    r.onsuccess = () => { const q = fn(r.result.transaction('kv', mode).objectStore('kv')); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); };
+  });
+}
+
+/* ---------- folder ---------- */
+async function initRoot() {
+  if (TEST) { root = await navigator.storage.getDirectory(); rootReady = true; return updateUI(); }
+  try { root = await idb('readonly', s => s.get('root')); } catch { root = null; }
+  if (root) rootReady = (await root.queryPermission({ mode: 'readwrite' })) === 'granted';
+  updateUI(); if (rootReady) loadDone();
+}
+$('folderBtn').onclick = async () => {
+  if (!window.showDirectoryPicker) return alert('This browser cannot save into a folder.\n\nOpen this page in Google Chrome instead. (In Brave you can also enable it at brave://flags/#file-system-access-api and relaunch.)');
+  try {
+    if (root && !rootReady) { rootReady = (await root.requestPermission({ mode: 'readwrite' })) === 'granted'; }
+    else { root = await showDirectoryPicker({ mode: 'readwrite' }); rootReady = true; await idb('readwrite', s => s.put(root, 'root')); }
+  } catch (e) { if (e.name !== 'AbortError') toast('Could not open folder: ' + e.message); }
+  updateUI(); loadDone();
+};
+async function getDir(parent, ...names) { for (const n of names) parent = await parent.getDirectoryHandle(clean(n), { create: true }); return parent; }
+async function writeFile(dir, name, data) { const f = await dir.getFileHandle(name, { create: true }); const w = await f.createWritable(); await w.write(data); await w.close(); }
+async function readText(dir, name) { try { return await (await (await dir.getFileHandle(name)).getFile()).text(); } catch { return ''; } }
+
+/* ---------- answer key (sample number <-> student) ---------- */
+const keyName = () => clean(`${S.cls} - ${S.assignment}`) + '.csv';
+async function loadKey() {
+  const txt = await readText(await getDir(root, 'Answer Keys'), keyName());
+  const rows = [];
+  for (const line of txt.split(/\r?\n/)) { const m = line.match(/^(\d+),"((?:[^"]|"")*)",(.*)$/); if (m) rows.push({ n: +m[1], student: m[2].replace(/""/g, '"'), date: m[3] }); }
+  return rows;
+}
+async function saveKey(rows) {
+  const txt = 'Sample,Student,Scanned\n' + rows.map(r => `${r.n},"${r.student.replace(/"/g, '""')}",${r.date}`).join('\n') + '\n';
+  await writeFile(await getDir(root, 'Answer Keys'), keyName(), txt);
+}
+async function loadDone() {
+  done = new Set();
+  if (rootReady && S.cls && S.assignment.trim()) { try { done = new Set((await loadKey()).map(r => r.student)); } catch {} }
+  renderRoster();
+}
+
+/* ---------- camera ---------- */
+let stream = null;
+async function startCam() {
+  if (TEST) return startTestCam();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  const base = { width: { ideal: 3264 }, height: { ideal: 2448 } };
+  try {
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: S.deviceId ? { ...base, deviceId: { exact: S.deviceId } } : base }); }
+    catch (e) { if (!S.deviceId) throw e; stream = await navigator.mediaDevices.getUserMedia({ video: base }); }
+  } catch (e) { setMsg('Camera unavailable', e.message); return; }
+  video.srcObject = stream;
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  const cur = stream.getVideoTracks()[0].getSettings().deviceId;
+  $('cam').innerHTML = ''; devs.forEach(d => $('cam').add(new Option(d.label || 'Camera', d.deviceId, false, d.deviceId === cur)));
+}
+$('cam').onchange = () => { S.deviceId = $('cam').value; S.locked = null; save(); startCam(); };
+function startTestCam() {
+  const c = document.createElement('canvas'); c.width = 1600; c.height = 1200; const x = c.getContext('2d');
+  const draw = () => {
+    x.fillStyle = '#1a1a1a'; x.fillRect(0, 0, 1600, 1200);
+    x.save(); x.translate(800, 600); x.rotate(0.12); x.fillStyle = '#f4f2ea'; x.fillRect(-380, -490, 760, 980);
+    x.fillStyle = '#223'; x.font = '44px sans-serif'; x.fillText('Name: Jane Tester', 20, -420);
+    x.font = '30px sans-serif'; for (let i = 0; i < 12; i++) x.fillText('The quick brown fox line ' + i, -330, -300 + i * 60);
+    if (location.search.includes('fold')) { x.fillStyle = '#1a1a1a'; x.beginPath(); x.moveTo(380, -490); x.lineTo(250, -490); x.lineTo(380, -360); x.fill(); }
+    x.restore();
+  };
+  draw(); setInterval(draw, 200);
+  video.srcObject = c.captureStream(5);
+}
+function grabFrame() {
+  const c = document.createElement('canvas'); c.width = video.videoWidth; c.height = video.videoHeight;
+  c.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0); return c;
+}
+
+/* ---------- page edge detection ---------- */
+const dc = document.createElement('canvas'), dctx = dc.getContext('2d', { willReadFrequently: true });
+function detect() {
+  const sw = video.videoWidth, sh = video.videoHeight; if (!sw) return null;
+  const W = 320, H = Math.round(W * sh / sw); dc.width = W; dc.height = H;
+  dctx.drawImage(video, 0, 0, W, H);
+  const d = dctx.getImageData(0, 0, W, H).data, n = W * H, g = new Uint8Array(n), hist = new Uint32Array(256);
+  for (let i = 0; i < n; i++) { const v = (d[4 * i] * 77 + d[4 * i + 1] * 150 + d[4 * i + 2] * 29) >> 8; g[i] = v; hist[v]++; }
+  let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sumB = 0, wB = 0, max = 0, t = 127;
+  for (let i = 0; i < 256; i++) {
+    wB += hist[i]; if (!wB) continue; const wF = n - wB; if (!wF) break;
+    sumB += i * hist[i]; const mB = sumB / wB, mF = (sum - sumB) / wF, v = wB * wF * (mB - mF) * (mB - mF);
+    if (v > max) { max = v; t = i; }
+  }
+  const lab = new Int32Array(n), stack = new Int32Array(n); let cur = 0, best = 0, bestArea = 0;
+  for (let i = 0; i < n; i++) {
+    if (g[i] <= t || lab[i]) continue;
+    cur++; let sp = 0, area = 0; stack[sp++] = i; lab[i] = cur;
+    while (sp) {
+      const p = stack[--sp], x = p % W; area++;
+      if (x > 0 && g[p - 1] > t && !lab[p - 1]) { lab[p - 1] = cur; stack[sp++] = p - 1; }
+      if (x < W - 1 && g[p + 1] > t && !lab[p + 1]) { lab[p + 1] = cur; stack[sp++] = p + 1; }
+      if (p >= W && g[p - W] > t && !lab[p - W]) { lab[p - W] = cur; stack[sp++] = p - W; }
+      if (p < n - W && g[p + W] > t && !lab[p + W]) { lab[p + W] = cur; stack[sp++] = p + W; }
+    }
+    if (area > bestArea) { bestArea = area; best = cur; }
+  }
+  if (bestArea < 0.08 * n || bestArea > 0.97 * n) return null;
+  let tl, tr, br, bl, sMin = 1e9, sMax = -1e9, dMin = 1e9, dMax = -1e9;
+  for (let i = 0; i < n; i++) {
+    if (lab[i] !== best) continue; const x = i % W, y = (i / W) | 0;
+    if (x + y < sMin) { sMin = x + y; tl = [x, y]; } if (x + y > sMax) { sMax = x + y; br = [x, y]; }
+    if (x - y > dMax) { dMax = x - y; tr = [x, y]; } if (x - y < dMin) { dMin = x - y; bl = [x, y]; }
+  }
+  const k = sw / W, scale = q => q.map(p => [(p[0] + 0.5) * k, (p[1] + 0.5) * k]);
+  const fit = fitQuad(lab, best, W, H);
+  if (fit && areaOK(fit, bestArea, 0.7, 1.08)) return scale(fit);
+  const q = [tl, tr, br, bl];
+  return areaOK(q, bestArea, 0.75, 1.2) ? scale(q) : null;
+}
+function areaOK(q, compArea, lo, hi) {
+  let a = 0; for (let i = 0; i < 4; i++) { const p = q[i], r = q[(i + 1) % 4]; a += p[0] * r[1] - r[0] * p[1]; }
+  a = Math.abs(a) / 2; return a > 0 && compArea / a >= lo && compArea / a <= hi;
+}
+// Fit a straight line to each side of the page and intersect them, so a folded or
+// stapled corner is ignored and the corner lands where the full sheet would end.
+function fitQuad(lab, best, W, H) {
+  const minX = new Int32Array(H).fill(-1), maxX = new Int32Array(H).fill(-1), minY = new Int32Array(W).fill(-1), maxY = new Int32Array(W).fill(-1);
+  for (let i = 0, n = W * H; i < n; i++) {
+    if (lab[i] !== best) continue; const x = i % W, y = (i / W) | 0;
+    if (minX[y] < 0) minX[y] = x; maxX[y] = x; if (minY[x] < 0) minY[x] = y; maxY[x] = y;
+  }
+  const L = [], R = [], T = [], B = [];
+  for (let y = 2; y < H - 2; y++) { if (minX[y] < 0) continue; if (minX[y] > 1) L.push([minX[y], y]); if (maxX[y] < W - 2) R.push([maxX[y], y]); }
+  for (let x = 2; x < W - 2; x++) { if (minY[x] < 0) continue; if (minY[x] > 1) T.push([x, minY[x]]); if (maxY[x] < H - 2) B.push([x, maxY[x]]); }
+  // line as [a, b, c] with a*x + b*y = c and (a, b) a unit normal
+  const line = (pts, border) => {
+    if (pts.length < 25) return border;
+    let bestIn = null;
+    for (let it = 0; it < 120; it++) {
+      const p = pts[(Math.random() * pts.length) | 0], q = pts[(Math.random() * pts.length) | 0];
+      const dx = q[0] - p[0], dy = q[1] - p[1], len = Math.hypot(dx, dy); if (len < 12) continue;
+      const a = -dy / len, b = dx / len, c = a * p[0] + b * p[1], ins = pts.filter(s => Math.abs(a * s[0] + b * s[1] - c) < 1.6);
+      if (!bestIn || ins.length > bestIn.length) bestIn = ins;
+    }
+    if (!bestIn || bestIn.length < 20) return null;
+    let mx = 0, my = 0; bestIn.forEach(s => { mx += s[0]; my += s[1]; }); mx /= bestIn.length; my /= bestIn.length;
+    let sxx = 0, syy = 0, sxy = 0; bestIn.forEach(s => { const ux = s[0] - mx, uy = s[1] - my; sxx += ux * ux; syy += uy * uy; sxy += ux * uy; });
+    const th = 0.5 * Math.atan2(2 * sxy, sxx - syy), a = -Math.sin(th), b = Math.cos(th);
+    return [a, b, a * mx + b * my];
+  };
+  const l = line(L, [1, 0, 0]), r = line(R, [1, 0, W - 1]), t = line(T, [0, 1, 0]), b = line(B, [0, 1, H - 1]);
+  if (!l || !r || !t || !b) return null;
+  const X = (p, q) => { const d = p[0] * q[1] - q[0] * p[1]; return Math.abs(d) < 1e-6 ? null : [(p[2] * q[1] - q[2] * p[1]) / d, (p[0] * q[2] - q[0] * p[2]) / d]; };
+  const q = [X(t, l), X(t, r), X(b, r), X(b, l)];
+  if (q.some(p => !p || p[0] < -W * 0.15 || p[0] > W * 1.15 || p[1] < -H * 0.15 || p[1] > H * 1.15)) return null;
+  return q;
+}
+
+/* ---------- perspective maths ---------- */
+// Coefficients mapping the unit square (u,v) onto quad [p0..p3] (TL,TR,BR,BL)
+function coeffs(q) {
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = q;
+  const dx1 = x1 - x2, dx2 = x3 - x2, sx = x0 - x1 + x2 - x3, dy1 = y1 - y2, dy2 = y3 - y2, sy = y0 - y1 + y2 - y3;
+  const den = dx1 * dy2 - dx2 * dy1 || 1e-9;
+  const g = (sx * dy2 - dx2 * sy) / den, h = (dx1 * sy - sx * dy1) / den;
+  return [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h];
+}
+const mapUV = (c, u, v) => { const w = c[6] * u + c[7] * v + 1; return [(c[0] * u + c[1] * v + c[2]) / w, (c[3] * u + c[4] * v + c[5]) / w]; };
+const rotated = q => q.slice(S.rot).concat(q.slice(0, S.rot));
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+function flatten(frame, q, maxSide) {
+  let w = Math.max(dist(q[0], q[1]), dist(q[3], q[2])), h = Math.max(dist(q[0], q[3]), dist(q[1], q[2]));
+  const s = Math.min(1, maxSide / Math.max(w, h)); w = Math.max(2, Math.round(w * s)); h = Math.max(2, Math.round(h * s));
+  const fw = frame.width, fh = frame.height, src = frame.getContext('2d').getImageData(0, 0, fw, fh).data;
+  const out = new ImageData(w, h), o = out.data, c = coeffs(q);
+  for (let y = 0, i = 0; y < h; y++) {
+    const v = (y + 0.5) / h;
+    for (let x = 0; x < w; x++, i += 4) {
+      const u = (x + 0.5) / w, den = c[6] * u + c[7] * v + 1;
+      let fx = (c[0] * u + c[1] * v + c[2]) / den - 0.5, fy = (c[3] * u + c[4] * v + c[5]) / den - 0.5;
+      fx = fx < 0 ? 0 : fx > fw - 1.001 ? fw - 1.001 : fx; fy = fy < 0 ? 0 : fy > fh - 1.001 ? fh - 1.001 : fy;
+      const x0 = fx | 0, y0 = fy | 0, ax = fx - x0, ay = fy - y0, p = (y0 * fw + x0) * 4, r = p + fw * 4;
+      const w00 = (1 - ax) * (1 - ay), w10 = ax * (1 - ay), w01 = (1 - ax) * ay, w11 = ax * ay;
+      o[i] = src[p] * w00 + src[p + 4] * w10 + src[r] * w01 + src[r + 4] * w11;
+      o[i + 1] = src[p + 1] * w00 + src[p + 5] * w10 + src[r + 1] * w01 + src[r + 5] * w11;
+      o[i + 2] = src[p + 2] * w00 + src[p + 6] * w10 + src[r + 2] * w01 + src[r + 6] * w11;
+      o[i + 3] = 255;
+    }
+  }
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h; cv.getContext('2d').putImageData(out, 0, 0); return cv;
+}
+
+/* ---------- live overlay ---------- */
+function fullQuad() { const w = video.videoWidth, h = video.videoHeight; return [[0, 0], [w, 0], [w, h], [0, h]]; }
+function tick() {
+  if (!video.videoWidth) return;
+  overlay.setAttribute('viewBox', `0 0 ${video.videoWidth} ${video.videoHeight}`);
+  if (S.locked) { quad = S.locked; found = true; }
+  else if (!dragging) { const q = detect(); found = !!q; quad = q || fullQuad(); }
+  drawOverlay(); updateMsg();
+}
+function drawOverlay() {
+  if (!quad) return;
+  $('pagePoly').setAttribute('points', quad.map(p => p.join(',')).join(' '));
+  overlay.querySelectorAll('circle').forEach((c, i) => { c.setAttribute('cx', quad[i][0]); c.setAttribute('cy', quad[i][1]); c.setAttribute('r', video.videoWidth / 90); });
+  const b = S.box, bp = $('boxPoly');
+  if (S.redact && b && !pages.length) {
+    const c = coeffs(rotated(quad));
+    bp.setAttribute('points', [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]].map(p => mapUV(c, p[0], p[1]).join(',')).join(' '));
+    bp.style.display = '';
+  } else bp.style.display = 'none';
+}
+let dragging = null;
+overlay.addEventListener('pointerdown', e => { if (e.target.tagName === 'circle') { dragging = +e.target.dataset.i; overlay.setPointerCapture(e.pointerId); } });
+overlay.addEventListener('pointermove', e => {
+  if (dragging === null) return;
+  const m = overlay.getScreenCTM().inverse(), pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(m);
+  quad = quad.map(p => p.slice()); quad[dragging] = [Math.max(0, Math.min(video.videoWidth, pt.x)), Math.max(0, Math.min(video.videoHeight, pt.y))];
+  S.locked = quad; drawOverlay();
+});
+overlay.addEventListener('pointerup', () => { if (dragging !== null) { dragging = null; save(); updateUI(); } });
+$('edgeBtn').onclick = () => { S.locked = S.locked ? null : quad; save(); updateUI(); };
+$('rotBtn').onclick = () => { S.rot = (S.rot + 1) % 4; save(); toast('Saved pages now rotated ' + S.rot * 90 + '°'); };
+
+/* ---------- PDF ---------- */
+async function makePdf(canvases) {
+  const enc = new TextEncoder(), parts = [], offs = []; let len = 0;
+  const push = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
+  const obj = (n, ...body) => { offs[n] = len; push(`${n} 0 obj\n`); body.forEach(push); push('\nendobj\n'); };
+  push('%PDF-1.4\n%âãÏÓ\n');
+  const N = canvases.length, kids = canvases.map((_, i) => `${3 + 3 * i} 0 R`).join(' ');
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, `<< /Type /Pages /Count ${N} /Kids [${kids}] >>`);
+  for (let i = 0; i < N; i++) {
+    const c = canvases[i], k = 792 / Math.max(c.width, c.height), pw = (c.width * k).toFixed(2), ph = (c.height * k).toFixed(2);
+    const jpg = new Uint8Array(await (await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85))).arrayBuffer());
+    const content = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
+    obj(3 + 3 * i, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Contents ${4 + 3 * i} 0 R /Resources << /XObject << /Im0 ${5 + 3 * i} 0 R >> >> >>`);
+    obj(4 + 3 * i, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+    obj(5 + 3 * i, `<< /Type /XObject /Subtype /Image /Width ${c.width} /Height ${c.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`, jpg, '\nendstream');
+  }
+  const total = 3 + 3 * N, xref = len;
+  push(`xref\n0 ${total}\n0000000000 65535 f \n`);
+  for (let n = 1; n < total; n++) push(String(offs[n]).padStart(10, '0') + ' 00000 n \n');
+  push(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+
+/* ---------- scanning flow ---------- */
+function problem() {
+  if (!rootReady) return 'Choose your Drive folder first (top bar).';
+  if (!S.cls || !(S.classes[S.cls] || []).length) return 'Add a class roster first (Rosters…).';
+  if (!S.assignment.trim()) return 'Type the assignment name first (top bar).';
+  if (S.redact && !S.box) return 'Set the name box first, or switch Anonymous copy to Off.';
+  return '';
+}
+function startStudent(name) {
+  const p = problem(); if (p) return toast(p);
+  if (busy || !name) return;
+  active = name; pages = []; $('thumbs').innerHTML = ''; search.disabled = true; document.activeElement.blur(); renderRoster(); updateMsg();
+}
+function capture() {
+  if (!active || busy || !video.videoWidth) return;
+  const page = flatten(grabFrame(), rotated(quad || fullQuad()), 2200);
+  pages.push(page);
+  const t = document.createElement('canvas'); t.height = 108; t.width = Math.round(108 * page.width / page.height); t.getContext('2d').drawImage(page, 0, 0, t.width, t.height); $('thumbs').append(t);
+  const f = $('flash'); f.style.transition = 'none'; f.style.opacity = .8; requestAnimationFrame(() => { f.style.transition = ''; f.style.opacity = 0; });
+  updateMsg();
+}
+function undo() { if (active && pages.length) { pages.pop(); $('thumbs').lastChild.remove(); updateMsg(); } }
+function cancel() { active = null; pages = []; $('thumbs').innerHTML = ''; search.disabled = false; search.value = ''; renderRoster(); search.focus(); updateMsg(); }
+async function finish() {
+  if (!active || busy) return;
+  if (!pages.length) return cancel();
+  busy = true; updateMsg();
+  const name = active;
+  try {
+    const date = today(), asg = S.assignment.trim();
+    await writeFile(await getDir(root, S.cls, name), clean(`${date} ${asg}`) + '.pdf', await makePdf(pages));
+    const rows = await loadKey(); let row = rows.find(r => r.student === name);
+    if (!row) { row = { n: rows.reduce((m, r) => Math.max(m, r.n), 0) + 1, student: name }; rows.push(row); }
+    row.date = date;
+    if (S.redact && S.box) {
+      const first = document.createElement('canvas'); first.width = pages[0].width; first.height = pages[0].height;
+      const x = first.getContext('2d'); x.drawImage(pages[0], 0, 0); x.fillStyle = '#000';
+      x.fillRect(S.box.x * first.width, S.box.y * first.height, S.box.w * first.width, S.box.h * first.height);
+      await writeFile(await getDir(root, 'Anonymous', `${S.cls} - ${asg}`), `Sample ${String(row.n).padStart(3, '0')}.pdf`, await makePdf([first, ...pages.slice(1)]));
+    }
+    await saveKey(rows); done = new Set(rows.map(r => r.student));
+    toast(`Saved ${name} (${pages.length} page${pages.length > 1 ? 's' : ''})`);
+    busy = false; cancel();
+  } catch (e) { busy = false; toast('Save failed: ' + e.message); updateMsg(); }
+}
+async function removeScan(name) {
+  if (active || busy) return toast('Finish the current student first.');
+  const asg = S.assignment.trim();
+  if (!confirm(`Delete the scan of "${asg}" for ${name}?\n\nThis removes the named copy, the anonymous copy, and the answer-key line.`)) return;
+  busy = true;
+  try {
+    const rows = await loadKey(), row = rows.find(r => r.student === name);
+    if (row) {
+      try { await (await getDir(root, S.cls, name)).removeEntry(clean(`${row.date} ${asg}`) + '.pdf'); } catch {}
+      try { await (await getDir(root, 'Anonymous', `${S.cls} - ${asg}`)).removeEntry(`Sample ${String(row.n).padStart(3, '0')}.pdf`); } catch {}
+      const rest = rows.filter(r => r !== row); await saveKey(rest); done = new Set(rest.map(r => r.student));
+    }
+    toast(`Deleted scan for ${name}`);
+  } catch (e) { toast('Delete failed: ' + e.message); }
+  busy = false; renderRoster(); updateMsg();
+}
+$('capBtn').onclick =() => { document.activeElement.blur(); capture(); };
+$('doneBtn').onclick = () => { document.activeElement.blur(); finish(); };
+$('undoBtn').onclick = () => { document.activeElement.blur(); undo(); };
+$('cancelBtn').onclick = () => { if (active) cancel(); };
+
+document.addEventListener('keydown', e => {
+  if (document.querySelector('dialog[open]')) return;
+  const other = e.target.matches('input,select,textarea') && e.target !== search;
+  if (other) return;
+  if (active) {
+    if (e.code === 'Space') { e.preventDefault(); capture(); }
+    else if (e.key === 'Enter') { e.preventDefault(); finish(); }
+    else if (e.key === 'Backspace') { e.preventDefault(); undo(); }
+    else if (e.key === 'Escape') cancel();
+    return;
+  }
+  if (e.target !== search && e.key.length === 1 && !e.metaKey && !e.ctrlKey) search.focus();
+});
+search.addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown') { sel = Math.min(sel + 1, filtered.length - 1); e.preventDefault(); renderRoster(true); }
+  else if (e.key === 'ArrowUp') { sel = Math.max(sel - 1, 0); e.preventDefault(); renderRoster(true); }
+  else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); startStudent(filtered[sel]); }
+});
+search.addEventListener('input', () => { sel = 0; renderRoster(); });
+
+/* ---------- UI ---------- */
+function setMsg(a, b) { $('msg').innerHTML = ''; $('msg').append(a); if (b) { const s = document.createElement('small'); s.textContent = b; $('msg').append(s); } }
+function updateMsg() {
+  if (busy) return setMsg('Saving…');
+  if (active) return setMsg(`${active}: ${pages.length} page${pages.length === 1 ? '' : 's'}`, 'Space = capture page · Enter = save · ⌫ = undo');
+  const p = problem(); if (p) return setMsg(p);
+  setMsg('Type a name, then Enter', found ? (S.locked ? 'Corners locked' : 'Page found') : 'No page found: use a dark mat, or drag the corners');
+}
+function renderRoster(keepSel) {
+  const all = S.classes[S.cls] || [], q = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+  filtered = all.filter(n => q.every(t => n.toLowerCase().includes(t)));
+  if (!keepSel && sel >= filtered.length) sel = 0;
+  const ul = $('roster'); ul.innerHTML = '';
+  filtered.forEach((n, i) => {
+    const li = document.createElement('li'); li.textContent = n;
+    if (done.has(n)) {
+      li.classList.add('done'); const s = document.createElement('span'); s.textContent = '✓ ';
+      const x = document.createElement('button'); x.textContent = 'Delete'; x.title = 'Delete this scan'; x.style.cssText = 'padding:0 6px;font-size:11px;margin-left:6px';
+      x.onclick = e => { e.stopPropagation(); removeScan(n); };
+      s.append(x); li.append(s);
+    }
+    if (n === active) li.classList.add('active'); else if (i === sel && !active) li.classList.add('sel');
+    li.onclick = () => { if (!active) startStudent(n); };
+    ul.append(li);
+  });
+  const sl = ul.querySelector('.sel'); if (sl) sl.scrollIntoView({ block: 'nearest' });
+  const nd = all.filter(n => done.has(n)).length;
+  $('progress').textContent = all.length ? `${nd} of ${all.length} scanned for this assignment` : '';
+}
+function updateUI() {
+  const names = Object.keys(S.classes).sort();
+  if (!S.classes[S.cls]) S.cls = names[0] || '';
+  $('cls').innerHTML = ''; names.forEach(n => $('cls').add(new Option(n, n, false, n === S.cls)));
+  $('assignment').value = S.assignment; $('redact').value = S.redact ? '1' : '0';
+  $('folderBtn').textContent = !root ? 'Choose Drive folder…' : rootReady ? '📁 ' + (TEST ? 'test storage' : root.name) : 'Reconnect “' + root.name + '”';
+  $('folderBtn').className = rootReady ? '' : 'warn';
+  $('edgeBtn').textContent = S.locked ? 'Corners locked (click for auto)' : 'Auto edges (click to lock)';
+  $('boxBtn').textContent = S.box ? 'Change name box…' : 'Set name box…';
+  $('boxBtn').className = S.redact && !S.box ? 'warn' : '';
+  renderRoster(); updateMsg();
+}
+$('cls').onchange = () => { S.cls = $('cls').value; save(); loadDone(); updateUI(); };
+$('assignment').onchange = () => { S.assignment = $('assignment').value; save(); loadDone(); updateUI(); };
+$('redact').onchange = () => { S.redact = $('redact').value === '1'; save(); updateUI(); };
+
+/* ---------- rosters ---------- */
+function parseCSV(text) {
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+function importRoster(text) {
+  const rows = parseCSV(text.replace(/^﻿/, '')), head = rows[0] || [];
+  const col = names => head.findIndex(h => names.includes(h.trim().toLowerCase()));
+  const si = col(['student', 'students', 'name', 'student name']), ci = col(['class', 'section', 'period']);
+  if (si < 0) return toast('That file needs a column named "Student". Download the template to see the layout.');
+  const add = {};
+  for (const r of rows.slice(1)) {
+    const name = (r[si] || '').trim(), sec = ci >= 0 ? (r[ci] || '').trim() : 'Imported class';
+    if (!name || !sec || /points possible/i.test(name) || /^(student, test|test student)$/i.test(name)) continue;
+    (add[sec] = add[sec] || []).push(name);
+  }
+  const n = Object.keys(add).length; if (!n) return toast('No students found in that file.');
+  for (const k in add) S.classes[k] = [...new Set(add[k])].sort((a, b) => a.localeCompare(b));
+  save(); renderClsList(); updateUI(); toast(`Imported ${n} class${n > 1 ? 'es' : ''}`);
+}
+function renderClsList() {
+  const el = $('clsList'); el.innerHTML = '';
+  Object.keys(S.classes).sort().forEach(n => {
+    const d = document.createElement('div'); d.className = 'row';
+    const s = document.createElement('span'); s.textContent = `${n} (${S.classes[n].length} students)`; s.style.flex = 1;
+    const e = document.createElement('button'); e.textContent = 'Edit'; e.onclick = () => { $('newCls').value = n; $('names').value = S.classes[n].join('\n'); };
+    const x = document.createElement('button'); x.textContent = 'Delete'; x.onclick = () => { if (confirm(`Remove the roster for ${n}? Scanned files are not touched.`)) { delete S.classes[n]; save(); renderClsList(); updateUI(); } };
+    d.append(s, e, x); el.append(d);
+  });
+}
+$('tmplLink').href = 'data:text/csv;charset=utf-8,' + encodeURIComponent('Student,Class\n"Lopez, Maria",Period 1\n"Nguyen, Sam",Period 1\n"Okafor, Ada",Period 2\n');
+$('rosterBtn').onclick = () => { renderClsList(); $('rosterDlg').showModal(); };
+$('closeRoster').onclick = () => $('rosterDlg').close();
+$('csvFile').onchange = async e => { const f = e.target.files[0]; if (f) importRoster(await f.text()); e.target.value = ''; };
+$('saveCls').onclick = () => {
+  const n = $('newCls').value.trim(), list = $('names').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (!n || !list.length) return toast('Enter a class name and at least one student.');
+  S.classes[n] = [...new Set(list)].sort((a, b) => a.localeCompare(b)); S.cls = n; save();
+  $('newCls').value = ''; $('names').value = ''; renderClsList(); updateUI(); loadDone();
+};
+
+/* ---------- name box ---------- */
+let boxDraft = null, boxStart = null;
+const bc = $('boxCanvas'); let boxImg = null;
+function boxSnap() { boxImg = flatten(grabFrame(), rotated(quad || fullQuad()), 1000); bc.width = boxImg.width; bc.height = boxImg.height; drawBox(); }
+function drawBox() {
+  const x = bc.getContext('2d'); x.drawImage(boxImg, 0, 0);
+  if (boxDraft) { x.fillStyle = 'rgba(0,0,0,.8)'; x.fillRect(boxDraft.x * bc.width, boxDraft.y * bc.height, boxDraft.w * bc.width, boxDraft.h * bc.height); }
+}
+const bpos = e => { const r = bc.getBoundingClientRect(); return [Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))]; };
+bc.addEventListener('pointerdown', e => { boxStart = bpos(e); bc.setPointerCapture(e.pointerId); });
+bc.addEventListener('pointermove', e => { if (!boxStart) return; const p = bpos(e); boxDraft = { x: Math.min(p[0], boxStart[0]), y: Math.min(p[1], boxStart[1]), w: Math.abs(p[0] - boxStart[0]), h: Math.abs(p[1] - boxStart[1]) }; drawBox(); });
+bc.addEventListener('pointerup', () => boxStart = null);
+$('boxBtn').onclick = () => { if (!video.videoWidth) return toast('Camera is not running yet.'); boxDraft = S.box ? { ...S.box } : null; boxSnap(); $('boxDlg').showModal(); };
+$('boxRetake').onclick = boxSnap;
+$('boxCancel').onclick = () => $('boxDlg').close();
+$('boxClear').onclick = () => { S.box = null; save(); $('boxDlg').close(); updateUI(); };
+$('boxSave').onclick = () => { if (!boxDraft || boxDraft.w < .01 || boxDraft.h < .01) return toast('Drag a box on the page first.'); S.box = boxDraft; save(); $('boxDlg').close(); updateUI(); };
+
+$('helpBtn').onclick = () => $('helpDlg').showModal();
+$('helpClose').onclick = () => $('helpDlg').close();
+if (!Object.keys(S.classes).length && !TEST) setTimeout(() => { if (!Object.keys(S.classes).length) $('helpDlg').showModal(); }, 800);
+
+/* ---------- go ---------- */
+// Classes listed in rosters.json (next to this page) are added once; later edits in Rosters… are kept.
+async function loadRosterFile() {
+  try {
+    const r = await fetch('rosters.json', { cache: 'no-store' }); if (!r.ok) return;
+    const data = await r.json(); S.seen = S.seen || {}; let n = 0;
+    for (const k in data) { const sig = JSON.stringify(data[k]); if (S.seen[k] !== sig) { S.classes[k] = data[k]; S.seen[k] = sig; n++; } }
+    if (n) { save(); updateUI(); loadDone(); toast(`Loaded ${n} class roster${n > 1 ? 's' : ''}`); }
+  } catch {}
+}
+updateUI(); initRoot(); startCam(); setInterval(tick, 250); loadRosterFile();
+</script>
+</body>
+</html>

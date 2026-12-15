@@ -1,0 +1,4 @@
+rosters.json
+share/
+*.csv
+.DS_Store
