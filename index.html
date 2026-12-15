@@ -132,8 +132,9 @@
   <p><b>What gets saved in your Drive folder</b></p>
   <ul>
     <li><i>Class / Student / date Assignment.pdf</i>: the copy with the name.</li>
-    <li><i>Anonymous / Class - Assignment / Sample 001.pdf</i>: the name box blacked out on page 1.</li>
-    <li><i>Answer Keys / Class - Assignment.csv</i>: which sample is which student. Keep it private.</li>
+    <li><i>Anonymous / Class - Assignment / ID 4821.pdf</i>: the name blacked out. Each student keeps the same ID number on every assignment.</li>
+    <li><i>Anonymous / By Student ID / ID 4821 /</i>: the same anonymous copies gathered per student, to compare work over time.</li>
+    <li><i>Answer Keys /</i>: which ID is which student (<i>Student IDs.csv</i>), plus a list per assignment. Keep this folder private.</li>
   </ul>
   <p class="muted">Tips: put a dark mat under the paper and keep the whole sheet in view. Made a mistake? Scan the student again, or click Delete next to their name. Rosters, settings and scans stay on this computer and in your own Drive; nothing is uploaded anywhere else.</p>
   <div class="row" style="justify-content:flex-end"><button id="helpClose" class="primary">Got it</button></div>
@@ -194,11 +195,27 @@ async function loadKey() {
   return rows;
 }
 async function saveKey(rows) {
-  const txt = 'Sample,Student,Scanned\n' + rows.map(r => `${r.n},"${r.student.replace(/"/g, '""')}",${r.date}`).join('\n') + '\n';
+  const txt = 'ID,Student,Scanned\n' + rows.map(r => `${r.n},"${r.student.replace(/"/g, '""')}",${r.date}`).join('\n') + '\n';
   await writeFile(await getDir(root, 'Answer Keys'), keyName(), txt);
 }
+// Permanent anonymous ID per student, kept in the Drive folder so it is the same for every assignment.
+let ids = new Map();
+async function loadIds() {
+  const m = new Map(), txt = await readText(await getDir(root, 'Answer Keys'), 'Student IDs.csv');
+  for (const line of txt.split(/\r?\n/)) { const k = line.match(/^(\d+),"((?:[^"]|"")*)"/); if (k) m.set(k[2].replace(/""/g, '"'), +k[1]); }
+  return ids = m;
+}
+async function idFor(name) {
+  const m = await loadIds(); if (m.has(name)) return m.get(name);
+  const used = new Set(m.values()); let id; do { id = 1000 + Math.floor(Math.random() * 9000); } while (used.has(id));
+  m.set(name, id);
+  await writeFile(await getDir(root, 'Answer Keys'), 'Student IDs.csv', 'ID,Student\n' + [...m].map(([n, i]) => `${i},"${n.replace(/"/g, '""')}"`).join('\n') + '\n');
+  return id;
+}
+const idFile = n => `ID ${n}.pdf`, oldFile = n => `Sample ${String(n).padStart(3, '0')}.pdf`;
 async function loadDone() {
   done = new Set();
+  if (rootReady) { try { await loadIds(); } catch {} }
   if (rootReady && S.cls && S.assignment.trim()) { try { done = new Set((await loadKey()).map(r => r.student)); } catch {} }
   renderRoster();
 }
@@ -470,9 +487,11 @@ async function finish() {
   try {
     const date = today(), asg = S.assignment.trim();
     await writeFile(await getDir(root, S.cls, name), clean(`${date} ${asg}`) + '.pdf', await makePdf(pages));
+    const sid = await idFor(name), anon = [root, 'Anonymous', `${S.cls} - ${asg}`];
     const rows = await loadKey(); let row = rows.find(r => r.student === name);
-    if (!row) { row = { n: rows.reduce((m, r) => Math.max(m, r.n), 0) + 1, student: name }; rows.push(row); }
-    row.date = date;
+    if (row && row.n !== sid) { try { await (await getDir(...anon)).removeEntry(oldFile(row.n)); } catch {} }
+    if (!row) { row = { student: name }; rows.push(row); }
+    row.n = sid; row.date = date;
     if (S.redact && S.box) {
       const red = pages.map((page, i) => {
         if (!pageBoxes[i].length) return page;
@@ -481,10 +500,12 @@ async function finish() {
         pageBoxes[i].forEach(b => x.fillRect(b.x * c.width, b.y * c.height, b.w * c.width, b.h * c.height));
         return c;
       });
-      await writeFile(await getDir(root, 'Anonymous', `${S.cls} - ${asg}`), `Sample ${String(row.n).padStart(3, '0')}.pdf`, await makePdf(red));
+      const pdf = await makePdf(red);
+      await writeFile(await getDir(...anon), idFile(sid), pdf);
+      await writeFile(await getDir(root, 'Anonymous', 'By Student ID', `ID ${sid}`), clean(`${date} ${asg}`) + '.pdf', pdf);
     }
     await saveKey(rows); done = new Set(rows.map(r => r.student));
-    toast(`Saved ${name} (${pages.length} page${pages.length > 1 ? 's' : ''})`);
+    toast(`Saved ${name} as ID ${sid} (${pages.length} page${pages.length > 1 ? 's' : ''})`);
     busy = false; cancel();
   } catch (e) { busy = false; toast('Save failed: ' + e.message); updateMsg(); }
 }
@@ -497,7 +518,10 @@ async function removeScan(name) {
     const rows = await loadKey(), row = rows.find(r => r.student === name);
     if (row) {
       try { await (await getDir(root, S.cls, name)).removeEntry(clean(`${row.date} ${asg}`) + '.pdf'); } catch {}
-      try { await (await getDir(root, 'Anonymous', `${S.cls} - ${asg}`)).removeEntry(`Sample ${String(row.n).padStart(3, '0')}.pdf`); } catch {}
+      const ad = await getDir(root, 'Anonymous', `${S.cls} - ${asg}`);
+      try { await ad.removeEntry(idFile(row.n)); } catch {}
+      try { await ad.removeEntry(oldFile(row.n)); } catch {}
+      try { await (await getDir(root, 'Anonymous', 'By Student ID', `ID ${row.n}`)).removeEntry(clean(`${row.date} ${asg}`) + '.pdf'); } catch {}
       const rest = rows.filter(r => r !== row); await saveKey(rest); done = new Set(rest.map(r => r.student));
     }
     toast(`Deleted scan for ${name}`);
@@ -544,7 +568,8 @@ function renderRoster(keepSel) {
   if (!keepSel && sel >= filtered.length) sel = 0;
   const ul = $('roster'); ul.innerHTML = '';
   filtered.forEach((n, i) => {
-    const li = document.createElement('li'); li.textContent = n;
+    const li = document.createElement('li'); const nm = document.createElement('span'); nm.textContent = n; li.append(nm);
+    if (ids.has(n)) { const t = document.createElement('small'); t.textContent = '  ID ' + ids.get(n); t.style.opacity = .6; nm.append(t); }
     if (done.has(n)) {
       li.classList.add('done'); const s = document.createElement('span'); s.textContent = '✓ ';
       const x = document.createElement('button'); x.textContent = 'Delete'; x.title = 'Delete this scan'; x.style.cssText = 'padding:0 6px;font-size:11px;margin-left:6px';
