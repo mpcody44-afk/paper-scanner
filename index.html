@@ -107,6 +107,12 @@
     <button id="boxRetake">Retake</button><button id="boxClear">Remove box</button><button id="boxCancel">Cancel</button><button id="boxSave" class="primary">Save box</button>
   </div>
 </dialog>
+<dialog id="pageDlg">
+  <h3 id="pgTitle"></h3>
+  <div class="muted">Boxes here apply to this page of this student's anonymous copy only. The copy filed under the student's name is never blacked out.</div>
+  <div class="row"><canvas id="pgCanvas" style="max-width:100%;max-height:65vh;cursor:crosshair;border:1px solid #3d4350;touch-action:none"></canvas></div>
+  <div class="row" style="justify-content:flex-end"><button id="pgUndo">Remove last box</button><button id="pgClear">Clear all boxes</button><button id="pgDone" class="primary">Done</button></div>
+</dialog>
 <dialog id="helpDlg">
   <h3>How to use the Paper Scanner</h3>
   <p><b>First time</b> (use Google Chrome on a computer with Google Drive for Desktop)</p>
@@ -120,6 +126,7 @@
   <ol>
     <li>Type a few letters of the student's name and press <b>Enter</b>.</li>
     <li>Press <b>Space</b> for each page. <b>Backspace</b> undoes a page, <b>Esc</b> cancels.</li>
+    <li>Name somewhere unexpected? Press <b>B</b> (or click the page's thumbnail) and drag a black box over it. You can also remove or redraw the usual box this way.</li>
     <li>Press <b>Enter</b> to save, then go to the next student.</li>
   </ol>
   <p><b>What gets saved in your Drive folder</b></p>
@@ -143,7 +150,7 @@ const save = () => localStorage.setItem('paper-scanner', JSON.stringify(S));
 const video = $('video'), overlay = $('overlay'), search = $('search');
 let root = null, rootReady = false;
 let quad = null, found = false;
-let active = null, pages = [], busy = false;
+let active = null, pages = [], pageBoxes = [], busy = false;
 let done = new Set(), filtered = [], sel = 0;
 
 /* ---------- small helpers ---------- */
@@ -412,18 +419,49 @@ function problem() {
 function startStudent(name) {
   const p = problem(); if (p) return toast(p);
   if (busy || !name) return;
-  active = name; pages = []; $('thumbs').innerHTML = ''; search.disabled = true; document.activeElement.blur(); renderRoster(); updateMsg();
+  active = name; pages = []; pageBoxes = []; $('thumbs').innerHTML = ''; search.disabled = true; document.activeElement.blur(); renderRoster(); updateMsg();
 }
 function capture() {
   if (!active || busy || !video.videoWidth) return;
   const page = flatten(grabFrame(), rotated(quad || fullQuad()), 2200);
-  pages.push(page);
-  const t = document.createElement('canvas'); t.height = 108; t.width = Math.round(108 * page.width / page.height); t.getContext('2d').drawImage(page, 0, 0, t.width, t.height); $('thumbs').append(t);
+  pages.push(page); pageBoxes.push(S.redact && S.box && pages.length === 1 ? [{ ...S.box }] : []); renderThumbs();
   const f = $('flash'); f.style.transition = 'none'; f.style.opacity = .8; requestAnimationFrame(() => { f.style.transition = ''; f.style.opacity = 0; });
   updateMsg();
 }
-function undo() { if (active && pages.length) { pages.pop(); $('thumbs').lastChild.remove(); updateMsg(); } }
-function cancel() { active = null; pages = []; $('thumbs').innerHTML = ''; search.disabled = false; search.value = ''; renderRoster(); search.focus(); updateMsg(); }
+function undo() { if (active && pages.length) { pages.pop(); pageBoxes.pop(); renderThumbs(); updateMsg(); } }
+// Thumbnails show what will be blacked out on the anonymous copy; click one to add or change boxes.
+function renderThumbs() {
+  const el = $('thumbs'); el.innerHTML = '';
+  pages.forEach((page, i) => {
+    const t = document.createElement('canvas'); t.height = 108; t.width = Math.round(108 * page.width / page.height);
+    const x = t.getContext('2d'); x.drawImage(page, 0, 0, t.width, t.height); x.fillStyle = '#000';
+    pageBoxes[i].forEach(b => x.fillRect(b.x * t.width, b.y * t.height, b.w * t.width, b.h * t.height));
+    t.title = `Page ${i + 1}: click to black out a name`; t.style.cursor = 'pointer'; t.onclick = () => editPage(i);
+    el.append(t);
+  });
+}
+let editIdx = -1, pgStart = null, pgDraft = null;
+const pg = () => $('pgCanvas');
+function editPage(i) {
+  if (!active || busy || !pages[i]) return;
+  if (!S.redact) return toast('Anonymous copy is Off, so nothing is blacked out.');
+  editIdx = i; pgDraft = null; const page = pages[i], k = Math.min(1, 1000 / Math.max(page.width, page.height));
+  pg().width = Math.round(page.width * k); pg().height = Math.round(page.height * k);
+  $('pgTitle').textContent = `Page ${i + 1}: drag over anything to black out`; drawPage(); $('pageDlg').showModal();
+}
+function drawPage() {
+  const c = pg(), x = c.getContext('2d'); x.drawImage(pages[editIdx], 0, 0, c.width, c.height); x.fillStyle = 'rgba(0,0,0,.85)';
+  pageBoxes[editIdx].concat(pgDraft ? [pgDraft] : []).forEach(b => x.fillRect(b.x * c.width, b.y * c.height, b.w * c.width, b.h * c.height));
+}
+const pgPos = e => { const r = pg().getBoundingClientRect(); return [Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))]; };
+pg().addEventListener('pointerdown', e => { pgStart = pgPos(e); pg().setPointerCapture(e.pointerId); });
+pg().addEventListener('pointermove', e => { if (!pgStart) return; const p = pgPos(e); pgDraft = { x: Math.min(p[0], pgStart[0]), y: Math.min(p[1], pgStart[1]), w: Math.abs(p[0] - pgStart[0]), h: Math.abs(p[1] - pgStart[1]) }; drawPage(); });
+pg().addEventListener('pointerup', () => { if (pgDraft && pgDraft.w > .01 && pgDraft.h > .005) pageBoxes[editIdx].push(pgDraft); pgStart = pgDraft = null; drawPage(); });
+$('pgUndo').onclick = () => { pageBoxes[editIdx].pop(); drawPage(); };
+$('pgClear').onclick = () => { pageBoxes[editIdx] = []; drawPage(); };
+$('pgDone').onclick = () => $('pageDlg').close();
+$('pageDlg').addEventListener('close', () => { renderThumbs(); updateMsg(); });
+function cancel() { active = null; pages = []; pageBoxes = []; $('thumbs').innerHTML = ''; search.disabled = false; search.value = ''; renderRoster(); search.focus(); updateMsg(); }
 async function finish() {
   if (!active || busy) return;
   if (!pages.length) return cancel();
@@ -436,10 +474,14 @@ async function finish() {
     if (!row) { row = { n: rows.reduce((m, r) => Math.max(m, r.n), 0) + 1, student: name }; rows.push(row); }
     row.date = date;
     if (S.redact && S.box) {
-      const first = document.createElement('canvas'); first.width = pages[0].width; first.height = pages[0].height;
-      const x = first.getContext('2d'); x.drawImage(pages[0], 0, 0); x.fillStyle = '#000';
-      x.fillRect(S.box.x * first.width, S.box.y * first.height, S.box.w * first.width, S.box.h * first.height);
-      await writeFile(await getDir(root, 'Anonymous', `${S.cls} - ${asg}`), `Sample ${String(row.n).padStart(3, '0')}.pdf`, await makePdf([first, ...pages.slice(1)]));
+      const red = pages.map((page, i) => {
+        if (!pageBoxes[i].length) return page;
+        const c = document.createElement('canvas'); c.width = page.width; c.height = page.height;
+        const x = c.getContext('2d'); x.drawImage(page, 0, 0); x.fillStyle = '#000';
+        pageBoxes[i].forEach(b => x.fillRect(b.x * c.width, b.y * c.height, b.w * c.width, b.h * c.height));
+        return c;
+      });
+      await writeFile(await getDir(root, 'Anonymous', `${S.cls} - ${asg}`), `Sample ${String(row.n).padStart(3, '0')}.pdf`, await makePdf(red));
     }
     await saveKey(rows); done = new Set(rows.map(r => r.student));
     toast(`Saved ${name} (${pages.length} page${pages.length > 1 ? 's' : ''})`);
@@ -475,6 +517,7 @@ document.addEventListener('keydown', e => {
     if (e.code === 'Space') { e.preventDefault(); capture(); }
     else if (e.key === 'Enter') { e.preventDefault(); finish(); }
     else if (e.key === 'Backspace') { e.preventDefault(); undo(); }
+    else if (e.key === 'b' || e.key === 'B') { e.preventDefault(); editPage(pages.length - 1); }
     else if (e.key === 'Escape') cancel();
     return;
   }
@@ -491,7 +534,7 @@ search.addEventListener('input', () => { sel = 0; renderRoster(); });
 function setMsg(a, b) { $('msg').innerHTML = ''; $('msg').append(a); if (b) { const s = document.createElement('small'); s.textContent = b; $('msg').append(s); } }
 function updateMsg() {
   if (busy) return setMsg('Saving…');
-  if (active) return setMsg(`${active}: ${pages.length} page${pages.length === 1 ? '' : 's'}`, 'Space = capture page · Enter = save · ⌫ = undo');
+  if (active) return setMsg(`${active}: ${pages.length} page${pages.length === 1 ? '' : 's'}`, 'Space = capture page · Enter = save · ⌫ = undo · B = black out a name on this page');
   const p = problem(); if (p) return setMsg(p);
   setMsg('Type a name, then Enter', found ? (S.locked ? 'Corners locked' : 'Page found') : 'No page found: use a dark mat, or drag the corners');
 }
